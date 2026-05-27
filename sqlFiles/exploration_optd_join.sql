@@ -67,99 +67,136 @@ from (
 ) refs;
 $$;
 
+
+create or replace function get_join_base()
+returns table(
+    expr_id int,
+    gid int,
+    kind varchar(50),
+    metadata varchar(255),
+    lchild int,
+    rchild int
+)
+language plpgsql
+stable
+as $$
+begin
+    return query execute $sql$
+        with join_expr_seed as (
+            select
+                g.id as expr_id, g.id as gid,
+                g.kind, g.metadata
+            from memo_group g
+            where g.kind = 'LogicalJoin'
+            union all
+            select
+                e.id as expr_id, e.group_id as gid,
+                e.kind, coalesce(e.metadata, g.metadata) as metadata
+            from expression e
+            join memo_group g
+                on g.id = e.group_id
+               and g.kind = 'LogicalJoin'
+            where e.kind = 'LogicalJoin'
+        ),
+        project_expr_seed as (
+            select
+                g.id as expr_id, g.id as gid,
+                g.kind, g.metadata
+            from memo_group g
+            where g.kind = 'LogicalProject'
+            union all
+            select
+                e.id as expr_id, e.group_id as gid,
+                e.kind, coalesce(e.metadata, g.metadata) as metadata
+            from expression e
+            join memo_group g
+                on g.id = e.group_id
+               and g.kind = 'LogicalProject'
+            where e.kind = 'LogicalProject'
+        ),
+        project_join_map as (
+            select distinct
+                p.gid as project_gid, jb.gid as effective_gid
+            from project_expr_seed p
+            join expression_input pei
+                on pei.expression_id = p.expr_id
+               and pei.position = 0
+            join memo_group childg
+                on childg.id = pei.input_group
+               and childg.kind = 'LogicalJoin'
+            join join_expr_seed jb
+                on jb.gid = childg.id
+               and jb.kind = 'LogicalJoin'
+            where p.kind = 'LogicalProject'
+        )
+        select
+            s.expr_id, s.gid, s.kind, s.metadata,
+            max(case when ei.position = 0 then coalesce(pm0.effective_gid, ei.input_group) end) as lchild,
+            max(case when ei.position = 1 then coalesce(pm1.effective_gid, ei.input_group) end) as rchild
+        from join_expr_seed s
+        join expression_input ei on ei.expression_id = s.expr_id
+        left join project_join_map pm0
+            on pm0.project_gid = ei.input_group
+           and ei.position = 0
+        left join project_join_map pm1
+            on pm1.project_gid = ei.input_group
+           and ei.position = 1
+        group by s.expr_id, s.gid, s.kind, s.metadata
+        having count(*) filter (where ei.position in (0, 1)) = 2
+    $sql$;
+end;
+$$;
+
+
+create or replace function get_assoc_join_base(join_base_table regclass)
+returns table(
+    expr_id int,
+    gid int,
+    kind varchar(50),
+    metadata varchar(255),
+    lchild int,
+    rchild int
+)
+language plpgsql
+stable
+as $$
+begin
+    return query execute format($sql$
+        select distinct
+            jb.expr_id, jb.gid, jb.kind, jb.metadata, jb.lchild, jb.rchild
+        from %s jb
+        union all
+        select distinct
+            p.id as expr_id, p.group_id as gid, 'LogicalJoin' as kind, jb.metadata, jb.lchild, jb.rchild
+        from expression p
+        join memo_group pg
+            on pg.id = p.group_id
+           and pg.kind = 'LogicalProject'
+        join expression_input pei
+            on pei.expression_id = p.id
+           and pei.position = 0
+        join memo_group childg
+            on childg.id = pei.input_group
+           and childg.kind = 'LogicalJoin'
+        join %s jb
+            on jb.gid = childg.id
+        where p.kind = 'LogicalProject'
+    $sql$, join_base_table, join_base_table);
+end;
+$$;
+
 begin;
 
 
 
 -- Obtain all join groups and their children, to be used as seeds for transformations.
-drop table if exists _join_expr_seed;
-create temp table _join_expr_seed as
-select
-    g.id as expr_id, g.id as gid,
-    g.kind, g.metadata
-from memo_group g
-where g.kind = 'LogicalJoin'
-union all
-select
-    e.id as expr_id, e.group_id as gid,
-    e.kind, coalesce(e.metadata, g.metadata) as metadata
-from expression e
-join memo_group g
-    on g.id = e.group_id
-    and g.kind = 'LogicalJoin'
-where e.kind = 'LogicalJoin';
-
-drop table if exists _project_expr_seed;
-create temp table _project_expr_seed as
-select
-    g.id as expr_id, g.id as gid,
-    g.kind, g.metadata
-from memo_group g
-where g.kind = 'LogicalProject'
-union all
-select
-    e.id as expr_id, e.group_id as gid,
-    e.kind, coalesce(e.metadata, g.metadata) as metadata
-from expression e
-join memo_group g
-    on g.id = e.group_id
-   and g.kind = 'LogicalProject'
-where e.kind = 'LogicalProject';
-
-drop table if exists _project_join_map;
-create temp table _project_join_map as
-select distinct
-    p.gid as project_gid, jb.gid as effective_gid
-from _project_expr_seed p
-join expression_input pei
-    on pei.expression_id = p.expr_id
-   and pei.position = 0
-join memo_group childg
-    on childg.id = pei.input_group
-   and childg.kind = 'LogicalJoin'
-join _join_expr_seed jb
-    on jb.gid = childg.id
-   and jb.kind = 'LogicalJoin'
-where p.kind = 'LogicalProject';
-
 drop table if exists _join_base;
 create temp table _join_base as
-select
-    s.expr_id, s.gid, s.kind, s.metadata,
-    max(case when ei.position = 0 then coalesce(pm0.effective_gid, ei.input_group) end) as lchild,
-    max(case when ei.position = 1 then coalesce(pm1.effective_gid, ei.input_group) end) as rchild
-from _join_expr_seed s
-join expression_input ei on ei.expression_id = s.expr_id
-left join _project_join_map pm0
-    on pm0.project_gid = ei.input_group
-   and ei.position = 0
-left join _project_join_map pm1
-    on pm1.project_gid = ei.input_group
-   and ei.position = 1
-group by s.expr_id, s.gid, s.kind, s.metadata
-having count(*) filter (where ei.position in (0, 1)) = 2;
+select * from get_join_base();
 
 drop table if exists _assoc_join_base;
 create temp table _assoc_join_base as
-select distinct
-    jb.expr_id, jb.gid, jb.kind, jb.metadata, jb.lchild, jb.rchild
-from _join_base jb
-union all
-select distinct
-    p.id as expr_id, p.group_id as gid, 'LogicalJoin' as kind, jb.metadata, jb.lchild, jb.rchild
-from expression p
-join memo_group pg
-    on pg.id = p.group_id
-   and pg.kind = 'LogicalProject'
-join expression_input pei
-    on pei.expression_id = p.id
-   and pei.position = 0
-join memo_group childg
-    on childg.id = pei.input_group
-   and childg.kind = 'LogicalJoin'
-join _join_base jb
-    on jb.gid = childg.id
-where p.kind = 'LogicalProject';
+select * from get_assoc_join_base('_join_base'::regclass);
 
 drop table if exists _assoc_join_refs;
 create temp table _assoc_join_refs as
@@ -185,7 +222,7 @@ create temp table _candidate_expr (
     lchild int,
     rchild int,
     scalar_from_expr int,
-    origin varchar(32)
+    origin varchar(32) -- DEBUG
 );
 
 
@@ -231,6 +268,36 @@ insert into _candidate_expr
 select ng.new_gid, 'LogicalJoin', a.d_metadata, a.b, a.c, a.d_expr_id, 'associativity_new'
 from _assoc_rows a
 join _new_assoc_groups ng on ng.assoc_id = a.assoc_id;
+
+-- Join implementation: logical joins can also become physical joins.
+-- HJ keeps the same inputs but has no scalars; NLJ keeps the same inputs and scalars.
+insert into _candidate_expr
+select
+    c.target_gid,
+    'HJ',
+    c.metadata,
+    c.lchild,
+    c.rchild,
+    null,
+    'join_impl_hj'
+from _candidate_expr c
+where c.kind = 'LogicalJoin';
+
+insert into _candidate_expr
+select
+    c.target_gid,
+    'NLJ',
+    c.metadata,
+    c.lchild,
+    c.rchild,
+    c.scalar_from_expr,
+    'join_impl_nlj'
+from _candidate_expr c
+where c.kind = 'LogicalJoin';
+-- TODO add Merge Join, check if the input is already sorted on the join keys, if not add a sort expression as new candidate
+
+
+
 
 drop table if exists _candidate_expr_dedup;
 create temp table _candidate_expr_dedup as

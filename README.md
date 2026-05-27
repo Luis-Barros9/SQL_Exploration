@@ -17,6 +17,7 @@ Copy SQL scripts into the container:
 
 ```bash
 docker cp sqlFiles postgres-optd:/tmp/
+docker cp data postgres-optd:/tmp/
 ```
 
 
@@ -73,8 +74,8 @@ $env:PGPASSWORD = "password"
 $env:PGDATABASE = "optd"
 
 # Run loader (auto-uses env vars):
-python sqlExploration/scripts/load_memo_ndjson.py --dir data/memoData
+python scripts/load_memo_ndjson.py --dir data/memoData
 
 # Or let the script inspect the Docker container to discover the mapped port:
-python sqlExploration/scripts/load_memo_ndjson.py --dir data/memoData --docker --container postgres-optd
+python scripts/load_memo_ndjson.py --dir data/memoData --docker --container postgres-optd
 ```

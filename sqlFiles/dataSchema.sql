@@ -16,3 +16,8 @@ create table C (
     c int,
     d int
 );
+
+-- create indexes on the join keys to speed up the joins, avoiding tableScans
+create index idx_a_b on A(b);
+create index idx_b_b on B(b);
+create index idx_c_c on C(c);
