@@ -35,9 +35,9 @@ def get_conn(host=None, port=None):
     params = {
         "host": host or os.environ.get("PGHOST", "localhost"),
         "port": int(port or os.environ.get("PGPORT", 5432)),
-        "user": os.environ.get("PGUSER"),
-        "password": os.environ.get("PGPASSWORD"),
-        "dbname": os.environ.get("PGDATABASE"),
+        "user": os.environ.get("optd"),
+        "password": os.environ.get("password"),
+        "dbname": os.environ.get("optd"),
     }
     return connect(**{k: v for k, v in params.items() if v is not None})
 

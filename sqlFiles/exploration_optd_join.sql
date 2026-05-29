@@ -1,5 +1,5 @@
 -- explore step (new schema)
--- Applies join commutativity + associativity over groups of kind 'LogicalJoin'.
+-- Applies join commutativity + associativity over groups of kind 'Join'.
 -- New expressions are inserted into expression + expression_input + expression_scalar.
 
 -- set ops for arrays, ordered for presentation
@@ -87,7 +87,7 @@ begin
                 g.id as expr_id, g.id as gid,
                 g.kind, g.metadata
             from memo_group g
-            where g.kind = 'LogicalJoin'
+            where g.kind = 'Join'
             union all
             select
                 e.id as expr_id, e.group_id as gid,
@@ -95,15 +95,15 @@ begin
             from expression e
             join memo_group g
                 on g.id = e.group_id
-               and g.kind = 'LogicalJoin'
-            where e.kind = 'LogicalJoin'
+               and g.kind = 'Join'
+            where e.kind = 'Join'
         ),
         project_expr_seed as (
             select
                 g.id as expr_id, g.id as gid,
                 g.kind, g.metadata
             from memo_group g
-            where g.kind = 'LogicalProject'
+            where g.kind = 'Project'
             union all
             select
                 e.id as expr_id, e.group_id as gid,
@@ -111,8 +111,8 @@ begin
             from expression e
             join memo_group g
                 on g.id = e.group_id
-               and g.kind = 'LogicalProject'
-            where e.kind = 'LogicalProject'
+               and g.kind = 'Project'
+            where e.kind = 'Project'
         ),
         project_join_map as (
             select distinct
@@ -123,11 +123,11 @@ begin
                and pei.position = 0
             join memo_group childg
                 on childg.id = pei.input_group
-               and childg.kind = 'LogicalJoin'
+               and childg.kind = 'Join'
             join join_expr_seed jb
                 on jb.gid = childg.id
-               and jb.kind = 'LogicalJoin'
-            where p.kind = 'LogicalProject'
+               and jb.kind = 'Join'
+            where p.kind = 'Project'
         )
         select
             s.expr_id, s.gid, s.kind, s.metadata,
@@ -167,26 +167,36 @@ begin
         from %s jb
         union all
         select distinct
-            p.id as expr_id, p.group_id as gid, 'LogicalJoin' as kind, jb.metadata, jb.lchild, jb.rchild
+            p.id as expr_id, p.group_id as gid, 'Join' as kind, jb.metadata, jb.lchild, jb.rchild
         from expression p
         join memo_group pg
             on pg.id = p.group_id
-           and pg.kind = 'LogicalProject'
+           and pg.kind = 'Project'
         join expression_input pei
             on pei.expression_id = p.id
            and pei.position = 0
         join memo_group childg
             on childg.id = pei.input_group
-           and childg.kind = 'LogicalJoin'
+           and childg.kind = 'Join'
         join %s jb
             on jb.gid = childg.id
-        where p.kind = 'LogicalProject'
+        where p.kind = 'Project'
     $sql$, join_base_table, join_base_table);
 end;
 $$;
 
 begin;
 
+
+select 'before' as phase, 'expression' as table_name, count(*) as rows,
+       pg_total_relation_size('expression'::regclass) as bytes
+from expression
+union all
+select 'before', 'expression_input', count(*), pg_total_relation_size('expression_input'::regclass)
+from expression_input
+union all
+select 'before', 'expression_scalar', count(*), pg_total_relation_size('expression_scalar'::regclass)
+from expression_scalar;
 
 
 -- Obtain all join groups and their children, to be used as seeds for transformations.
@@ -251,21 +261,21 @@ select
 from _assoc_rows;
 
 insert into memo_group (id, kind, metadata, cardinality, columns)
-select ng.new_gid, 'LogicalJoin', ng.u_metadata, 0, null
+select ng.new_gid, 'Join', ng.u_metadata, 0, null
 from _new_assoc_groups ng;
 
 
 
 -- top expression in original u-group: (A join (B join C)) shape
 insert into _candidate_expr
-select a.ugid, 'LogicalJoin', a.d_metadata, a.a, ng.new_gid, a.d_expr_id, 'associativity_top'
+select a.ugid, 'Join', a.d_metadata, a.a, ng.new_gid, a.d_expr_id, 'associativity_top'
 from _assoc_rows a
 join _new_assoc_groups ng on ng.assoc_id = a.assoc_id;
 
 -- new intermediate group expression: (B join C)
 -- Copy scalars from d (the bottom join being restructured), not from u (the top)
 insert into _candidate_expr
-select ng.new_gid, 'LogicalJoin', a.d_metadata, a.b, a.c, a.d_expr_id, 'associativity_new'
+select ng.new_gid, 'Join', a.d_metadata, a.b, a.c, a.d_expr_id, 'associativity_new'
 from _assoc_rows a
 join _new_assoc_groups ng on ng.assoc_id = a.assoc_id;
 
@@ -281,7 +291,7 @@ select
     null,
     'join_impl_hj'
 from _candidate_expr c
-where c.kind = 'LogicalJoin';
+where c.kind = 'Join';
 
 insert into _candidate_expr
 select
@@ -293,7 +303,7 @@ select
     c.scalar_from_expr,
     'join_impl_nlj'
 from _candidate_expr c
-where c.kind = 'LogicalJoin';
+where c.kind = 'Join';
 -- TODO add Merge Join, check if the input is already sorted on the join keys, if not add a sort expression as new candidate
 
 
@@ -395,5 +405,17 @@ select
     count(*) filter (where origin = 'commutativity') as from_commutativity,
     count(*) filter (where origin like 'associativity%') as from_associativity
 from _new_expr;
+
+
+
+select 'after' as phase, 'expression' as table_name, count(*) as rows,
+       pg_total_relation_size('expression'::regclass) as bytes
+from expression
+union all
+select 'after', 'expression_input', count(*), pg_total_relation_size('expression_input'::regclass)
+from expression_input
+union all
+select 'after', 'expression_scalar', count(*), pg_total_relation_size('expression_scalar'::regclass)
+from expression_scalar;
 
 commit;
