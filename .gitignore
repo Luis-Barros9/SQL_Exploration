@@ -3,3 +3,10 @@ data/
 notas.md
 
 outputs/
+
+
+*/target
+
+*/Cargo.lock
+
+TODO.md

@@ -6,21 +6,28 @@
 
 -- a base de dados não está a suportar forgein keys 
 -- Error: Error during planning: Foreign key constraints are not currently supported
+
+
+drop table if exists memo_group cascade;
+drop table if exists scalar cascade;
+drop table if exists expression cascade;
+drop table if exists expression_input cascade;
+drop table if exists expression_scalar cascade;
 create table memo_group (
     id int primary key,
-    kind varchar(50), -- tipo de expressão, ex: LogicalScan, LogicalJoin, etc
-    metadata varchar(255),
+    kind varchar(32), -- tipo de expressão, ex: LogicalScan, LogicalJoin, etc
+    metadata varchar(64),
     created_at timestamp default CURRENT_TIMESTAMP, -- possivelmente usado para detetar se precisa reotimizaçao
     cardinality float,
-    columns varchar(255) -- ajustar futuramente para nao ser string (no codigo hashset de collumns, unsigned integers,car )
+    columns varchar(64) -- ajustar futuramente para nao ser string (no codigo hashset de collumns, unsigned integers,car )
 );
 
 -- possivelmente adicionar aqui 2 campos para inputs que possam ser nullables
 create table expression (
     id int primary key,
     group_id int,
-    kind varchar(50), -- tipo de expressão, ex: LogicalScan, LogicalJoin, etc
-    metadata varchar(255),
+    kind varchar(32), -- tipo de expressão, ex: LogicalScan, LogicalJoin, etc
+    metadata varchar(64),
     cost float
     --foreign key (group_id) references group(id)
 );
@@ -33,21 +40,15 @@ create table expression_input (
     primary key (expression_id, input_group)
 );
 
-
 --ainda não percebi muito bem como inserir os scalars
 create table scalar (
     id int primary key,
-    kind varchar(50), -- tipo de scalar, ex: List(ListMetadata) ver depois outra forma que ocupe menos espaço
-    metadata varchar(255),
+    kind varchar(32), -- tipo de scalar, ex: List(ListMetadata) ver depois outra forma que ocupe menos espaço
+    metadata varchar(64),
     referenced boolean, -- se o scalar é referenciado por alguma expressão, pode ser referenciado por um scalar apenas, provavelmente basta ver se a foreign key é null ou não
     parent_scalar int null, -- foreign key references scalar(id)
     position int null 
 );
-
-
-
-
-
 
 create table expression_scalar (
     expression_id int, -- foreign key references expression(id),
@@ -55,28 +56,4 @@ create table expression_scalar (
     position int,
     primary key (expression_id, scalar_id)
 );
-
-
-
--- tables to store context about DataSourceId, and Columns
-create table source_table (
-    id int primary key,
-    name varchar(255)
-);
-
-create table memo_column (
-    id int primary key,
-    name varchar(255),
-    secondary_name varchar(255),
-    data_type varchar(255)
-);
-
-
-
--- pelo que vi no memo final nenhum scalar tem operators como inputs, ignorar para
--- create table scalar_input_operators (
---    input_expression int foreign key references expression(id),
---    scalar_id int foreign key references scalar(id),
---    primary key (input_expression, scalar_id)
---);
 
