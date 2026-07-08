@@ -1,0 +1,5 @@
+-- variables used in optd magic cardinality estimation
+\set MAGIC_JOIN_COND_SELECTIVITY 0.4 
+\set MAGIC_PREDICATE_SELECTIVITY 0.1 
+\set MAGIC_GROUP_BY_KEY_NDV_FACTOR 0.2 
+\set MAGIC_DEFAULT_CARDINALITY 1000 

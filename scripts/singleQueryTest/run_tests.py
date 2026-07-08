@@ -1,3 +1,4 @@
+import csv
 from html import parser
 import os
 import sys
@@ -9,110 +10,81 @@ from pathlib import Path
 import re
 import statistics
 
-def generate_summary(directory_path):
+
+import csv
+
+
+
+
+def get_stats(times):
+    """Função auxiliar para calcular estatísticas."""
+    count = len(times)
+    return {
+        "count": count,
+        "min": min(times) if count > 0 else 0,
+        "max": max(times) if count > 0 else 0,
+        "mean": statistics.mean(times) if count > 0 else 0,
+        "std": statistics.stdev(times) if count > 1 else 0.0
+    }
+
+def generate_summary(data, directory_path, type="", title_desc="ESTATÍSTICAS"):
     target_dir = Path(directory_path)
 
     if not target_dir.exists() or not target_dir.is_dir():
         print(f"Erro: O diretório '{directory_path}' não foi encontrado.")
         return
 
-    # Expressão regular para apanhar exatamente o formato do PostgreSQL
-    time_pattern = re.compile(r"total_time_miliseconds\s*\n-+\s*\n\s*([0-9]+\.[0-9]+)")
+    # --- 1. Definição de nomes de ficheiros ---
+    suffix = f"_{type}" if type else ""
+    summary_path = target_dir / f"summary{suffix}.txt"
+    csv_path = target_dir / f"sql_exploration{suffix}.csv"
 
-    results = {}
-
-    # 1. Processar ficheiros individuais das queries
-    for filepath in target_dir.glob("q*a_memo.sql.txt"):
-        query_name = filepath.name.split('_')[0]
-        
-        with open(filepath, 'r', encoding='utf-8') as f:
-            content = f.read()
-            
-        matches = time_pattern.findall(content)
-        times = [float(match) for match in matches]
-
-        if times:
-            results[query_name] = times
-
-    # 2. Processar o ficheiro de execução simultânea (all.txt)
-    all_txt_path = target_dir / "all.txt"
-    all_times = []
-    if all_txt_path.exists():
-        with open(all_txt_path, 'r', encoding='utf-8') as f:
-            content = f.read()
-        matches = time_pattern.findall(content)
-        all_times = [float(match) for match in matches]
-
-    if not results and not all_times:
-        print(f"Não foram encontrados tempos válidos nos ficheiros em {directory_path}.")
-        return
-
-    # Dicionário extra para guardar as médias de cada query individual
+    # --- 2. Escrita do Ficheiro TXT (Mantido o teu formato) ---
     query_means = {}
-    
-    summary_path = target_dir / "summary.txt"
-    
     with open(summary_path, 'w', encoding='utf-8') as f:
-        # --- SECÇÃO 1: Estatísticas por Query Individual ---
-        if results:
+        if data:
+            # Cabeçalho TXT
             header = f"{'Query':<10} | {'Count':<7} | {'Min (ms)':<10} | {'Max (ms)':<10} | {'Média (ms)':<10} | {'Desvio Pad (ms)':<10}"
-            f.write("-" * 75 + "\n")
-            f.write(header + "\n")
-            f.write("-" * 75 + "\n")
+            f.write("-" * 75 + "\n" + f"{title_desc} - POR QUERY INDIVIDUAL\n" + "-" * 75 + "\n")
+            f.write(header + "\n" + "-" * 75 + "\n")
 
-            for query in sorted(results.keys()):
-                times = results[query]
-                count = len(times)
+            for query in sorted(data.keys()):
+                if query == "all": continue
+                stats = get_stats(data[query])
+                query_means[query] = stats['mean']
                 
-                t_min = min(times)
-                t_max = max(times)
-                t_mean = statistics.mean(times)
-                t_std = statistics.stdev(times) if count > 1 else 0.0
-
-                # Guardar a média para usar nas estatísticas globais
-                query_means[query] = t_mean
-
-                row = f"{query:<10} | {count:<7} | {t_min:<10.3f} | {t_max:<10.3f} | {t_mean:<10.3f} | {t_std:<10.3f}"
+                row = f"{query:<10} | {stats['count']:<7} | {stats['min']:<10.3f} | {stats['max']:<10.3f} | {stats['mean']:<10.3f} | {stats['std']:<10.3f}"
                 f.write(row + "\n")
                 
-            # --- SECÇÃO 2: Estatísticas Globais (Apenas das queries individuais) ---
-            f.write("\n" + "-" * 75 + "\n")
-            f.write("ESTATÍSTICAS GLOBAIS (Baseadas nas médias das queries individuais)\n")
-            f.write("=" * 75 + "\n")
-            
-            all_means = list(query_means.values())
-            
-            if all_means:
-                global_mean = statistics.mean(all_means)
-                global_stdev = statistics.stdev(all_means) if len(all_means) > 1 else 0.0
-                
-                max_query = max(query_means, key=query_means.get)
-                min_query = min(query_means, key=query_means.get)
-                
-                f.write(f"{'Média Global de todas as Queries:':<35} {global_mean:.3f} ms\n")
-                f.write(f"{'Desvio Padrão das Médias:':<35} {global_stdev:.3f} ms\n")
-                f.write(f"{'Query com MAIOR média:':<35} {max_query} ({query_means[max_query]:.3f} ms)\n")
-                f.write(f"{'Query com MENOR média:':<35} {min_query} ({query_means[min_query]:.3f} ms)\n")
+            # Médias Globais
+            if query_means:
+                f.write("\n" + "-" * 75 + "\n" + f"{title_desc} - GLOBAIS\n" + "=" * 75 + "\n")
+                f.write(f"{'Média Global:':<35} {statistics.mean(query_means.values()):.3f} ms\n")
 
-        # --- SECÇÃO 3: Estatísticas da Execução Simultânea (all.txt) ---
-        if all_times:
-            count = len(all_times)
-            t_min = min(all_times)
-            t_max = max(all_times)
-            t_mean = statistics.mean(all_times)
-            t_std = statistics.stdev(all_times) if count > 1 else 0.0
+        if data.get("all"):
+            stats = get_stats(data["all"])
+            f.write("\n" + "-" * 75 + "\n" + f"{title_desc} - EXECUÇÃO SIMULTÂNEA\n" + "=" * 75 + "\n")
+            f.write(f"{'Média:':<35} {stats['mean']:.3f} ms\n")
 
-            f.write("\n" + "-" * 75 + "\n")
-            f.write("ESTATÍSTICAS DA EXECUÇÃO SIMULTÂNEA (all.txt)\n")
-            f.write("=" * 75 + "\n")
-            f.write(f"{'Contagem de Execuções:':<35} {count}\n")
-            f.write(f"{'Tempo Mínimo:':<35} {t_min:.3f} ms\n")
-            f.write(f"{'Tempo Máximo:':<35} {t_max:.3f} ms\n")
-            f.write(f"{'Tempo Médio:':<35} {t_mean:.3f} ms\n")
-            f.write(f"{'Desvio Padrão:':<35} {t_std:.3f} ms\n")
+    # --- 3. Escrita do Ficheiro CSV ---
+    with open(csv_path, 'w', encoding='utf-8', newline='') as csvfile:
+        writer = csv.writer(csvfile,delimiter=';')
+        writer.writerow(['query', 'count', 'min', 'max', 'mean', 'std'])
+
+        
+        # Escrever queries individuais
+        for query in sorted(data.keys()):
+            query_name = query.split('_')[0]
+            if query == "all": continue
+            stats = get_stats(data[query])
+            writer.writerow([query_name, stats['count'], f"{stats['min']:.3f}", f"{stats['max']:.3f}", f"{stats['mean']:.3f}", f"{stats['std']:.3f}"])
             
-    print(f"Sucesso! Sumário estatístico gerado em: {summary_path}")
+        # Escrever "all" no final
+        if "all" in data:
+            stats = get_stats(data["all"])
+            writer.writerow(["all", stats['count'], f"{stats['min']:.3f}", f"{stats['max']:.3f}", f"{stats['mean']:.3f}", f"{stats['std']:.3f}"])
 
+    print(f" -> Relatórios gerados: {summary_path.name} e {csv_path.name}")
 
 # Credenciais da Base de Dados (Ajusta a password se necessário)
 DB_CONFIG = {
@@ -144,7 +116,7 @@ def write_psql_format(file_handle, time_value):
     file_handle.write(f"           {time_value:.3f}\n")
     file_handle.write("(1 row)\n\n")
 
-def main(data_path, sql_files, output_dir, n_iterations):
+def main(data_path, sql_files, output_dir, n_iterations, verbose=False):
     Path(output_dir).mkdir(parents=True, exist_ok=True)
 
     print_color("A tentar ligar à base de dados...", CYAN)
@@ -166,9 +138,7 @@ def main(data_path, sql_files, output_dir, n_iterations):
     target_folder = Path(f"{data_path}/jobInsertsv2")
     files = [f for f in target_folder.iterdir() if f.is_file() and f.name.endswith('.sql')]
 
-    # Pré-carregar o ficheiro de exploração para a RAM
-    #exploration_sql_path = f"{sql_files}/postgres/v2_wip_uuid_exploration_optd.sql"
-    exploration_sql_path = f"{sql_files}/postgres/backup_exploration.sql"
+    exploration_sql_path = f"{sql_files}/postgres/exploration.sql"
 
 
     with open(exploration_sql_path, 'r', encoding='utf-8') as f:
@@ -177,6 +147,7 @@ def main(data_path, sql_files, output_dir, n_iterations):
     # =====================================================================
     # BLOCO 1: TESTAR CADA QUERY INDIVIDUALMENTE
     # =====================================================================
+    overall_times = {}
     for file_path in files:
         file_name = file_path.name
         output_file = Path(output_dir) / f"{file_name}.txt"
@@ -198,25 +169,32 @@ def main(data_path, sql_files, output_dir, n_iterations):
 
         print(f"  -> A executar {n_iterations} iterações via conexão direta...")
         
-        with open(output_file, "w", encoding="utf-8") as f:
-            for i in range(n_iterations):
-                # Executa a exploração
-                # 1. Limpar as mensagens guardadas de iterações anteriores
-                del conn.notices[:]
+        
+        for i in range(n_iterations):
+            # Executa a exploração
+            # 1. Limpar as mensagens guardadas de iterações anteriores
+            del conn.notices[:]
 
-                cursor.execute(exploration_sql)
-                
-                # 3. Ler o output gerado à procura do nosso tempo
-                for notice in conn.notices:
-                    if 'TIME_RESULT:' in notice:
-                        # Extrai o número do texto (ex: "TIME_RESULT:0.0152")
-                        time_val = float(notice.split('TIME_RESULT:')[1].strip())
+            cursor.execute(exploration_sql)
+            
+            # 3. Ler o output gerado à procura do nosso tempo
+            for notice in conn.notices:
+                if 'TIME_RESULT:' in notice:
+                    # Extrai o número do texto (ex: "TIME_RESULT:0.0152")
+                    time_val = float(notice.split('TIME_RESULT:')[1].strip())
+                    if time_val <= 0:
+                        print_color(f"  [AVISO] Tempo inválido ({time_val}) na iteração {i+1} do {file_name}. Possível desvio de relógio.", YELLOW)
+                    else:
+                        overall_times.setdefault(file_name, []).append(time_val)
                         
-                        # Continua a usar a tua função para manter o formato do summary.txt intacto
-                        write_psql_format(f, time_val)
 
-                # Executa a limpeza MVCC fora do bloco da transação da exploração
-                cursor.execute("VACUUM expression, expression_input, expression_scalar, memo_group;")
+            # Executa a limpeza MVCC fora do bloco da transação da exploração
+            cursor.execute("VACUUM expression, expression_input, expression_scalar, memo_group;")
+        if verbose:
+            with open(output_file, "w", encoding="utf-8") as f:
+                for time_val in overall_times[file_name]:
+                    write_psql_format(f, time_val)
+                    
 
     # =====================================================================
     # BLOCO 2: TESTAR TODAS AS QUERIES EM SIMULTÂNEO
@@ -238,29 +216,39 @@ def main(data_path, sql_files, output_dir, n_iterations):
     print(f"  -> A executar {n_iterations} iterações simultâneas...")
     all_output_file = Path(output_dir) / "all.txt"
 
-    with open(all_output_file, "w", encoding="utf-8") as f:
-        for i in range(n_iterations):
-            del conn.notices[:]
 
-            cursor.execute(exploration_sql)
-            
-            # 3. Ler o output gerado à procura do nosso tempo
-            for notice in conn.notices:
-                if 'TIME_RESULT:' in notice:
-                    # Extrai o número do texto (ex: "TIME_RESULT:0.0152")
-                    time_val = float(notice.split('TIME_RESULT:')[1].strip())
+    
+    
+    for i in range(n_iterations):
+        del conn.notices[:]
+
+        cursor.execute(exploration_sql)
+        
+        # 3. Ler o output gerado à procura do nosso tempo
+        for notice in conn.notices:
+            if 'TIME_RESULT:' in notice:
+                # Extrai o número do texto (ex: "TIME_RESULT:0.0152")
+                time_val = float(notice.split('TIME_RESULT:')[1].strip())
+                if time_val <= 0:
+                    print_color(f"  [AVISO] Tempo inválido ({time_val}) na iteração {i+1} do teste simultâneo. Possível desvio de relógio.", YELLOW)
+                else:
+                    overall_times.setdefault("all", []).append(time_val)    
                     
-                    # Continua a usar a tua função para manter o formato do summary.txt intacto
-                    write_psql_format(f, time_val)
 
-            # Executa a limpeza MVCC fora do bloco da transação da exploração
-            cursor.execute("VACUUM expression, expression_input, expression_scalar, memo_group;")
+        # Executa a limpeza MVCC fora do bloco da transação da exploração
+        cursor.execute("VACUUM expression, expression_input, expression_scalar, memo_group;")
+
+    if verbose:
+        with open(all_output_file, "w", encoding="utf-8") as f:
+            for time_val in overall_times["all"]:
+                write_psql_format(f, time_val)
 
     cursor.close()
     conn.close()
     print_color(f"\nTestes concluídos com sucesso! Resultados em: {output_dir}", GREEN)
 
-    generate_summary(output_dir)
+    generate_summary(overall_times, output_dir,  
+                     title_desc="TEMPO TOTAL (Arquitetura Original)")
 
 if __name__ == "__main__":
     # Configurar os argumentos da linha de comandos
@@ -275,10 +263,10 @@ if __name__ == "__main__":
     parser.add_argument("-o", "--output", type=str, default="outputs/job/singleQueryTests", 
                         help="Caminho para guardar os outputs e sumários (predefinição: outputs/job/singleQueryTests)")
     
-    parser.add_argument("-n", "--iterations", type=int, default=100, 
-                        help="Número de iterações de exploração por ficheiro (predefinição: 100)")
-    
+    parser.add_argument("-n", "--iterations", type=int, default=10, 
+                        help="Número de iterações de exploração por ficheiro (predefinição: 10)")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Ativar modo verbose, guardar informações sobre todos as execuções")
+
     args = parser.parse_args()
     
-    # Chama a função main e passa-lhe as variáveis recolhidas
-    main(args.data, args.sql, args.output, args.iterations)
+    main(args.data, args.sql, args.output, args.iterations, verbose=args.verbose)

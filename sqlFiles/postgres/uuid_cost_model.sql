@@ -295,7 +295,7 @@ $$;
 
  
 --Com a correção do pequeno erro na função compute_expression_cost, esta versão não apresenta ganhos de tempo consideraveis
-/*
+
 CREATE OR REPLACE PROCEDURE recompute_all_expression_costs_v2()
 LANGUAGE plpgsql
 AS $$
@@ -353,7 +353,8 @@ BEGIN
       AND expression.cost IS DISTINCT FROM cc.cost; -- Só escreve se o valor for diferente
 END;
 $$;
-*/
+
+/*
 CREATE OR REPLACE PROCEDURE recompute_all_expression_costs_v2()
 LANGUAGE plpgsql
 AS $$
@@ -405,11 +406,16 @@ BEGIN
           AND expression.cost IS DISTINCT FROM cc.cost
     LOOP
         -- Envia o plano estruturado para o Python apanhar
-        RAISE NOTICE 'PLAN_OUTPUT: %', linha_plano."QUERY PLAN";
+        IF linha_plano."QUERY PLAN" LIKE 'Planning Time: %' THEN
+            RAISE NOTICE 'PLAN_TIME: %', linha_plano."QUERY PLAN";
+        
+        ELSIF linha_plano."QUERY PLAN" LIKE 'Execution Time: %' THEN
+            RAISE NOTICE 'EXEC_TIME: %', linha_plano."QUERY PLAN";
+        END IF;
     END LOOP;
 END;
 $$;
-
+*/
 
 
 

@@ -59,11 +59,10 @@ select coalesce(
 )
 from (
     select distinct
-                replace(replace(metadata, '{ column: ', ''), ' }', '')::int as column_id
+                metadata::int as column_id
     from scalar_tree
     where kind = 'ColumnRef'
       and metadata is not null
-            and metadata like '{ column: % }'
 ) refs;
 $$;
 
@@ -185,6 +184,29 @@ begin
 end;
 $$;
 
+
+
+create or replace function get_base_table(kind_filter varchar(50))
+returns table(
+    expr_id int,
+    gid int,
+    kind varchar(50),
+    metadata varchar(255)
+)
+language plpgsql
+stable
+as $$
+begin
+    return query execute format($sql$
+        select
+            g.id as expr_id, g.id as gid, g.kind, g.metadata
+        from memo_group g
+        where g.kind = %L
+    $sql$, kind_filter, kind_filter, kind_filter);
+end;
+$$;
+
+
 begin;
 
 drop table if exists _size_before;
@@ -249,6 +271,80 @@ create temp table _candidate_expr (
     origin varchar(32) -- DEBUG
 );
 
+drop table if exists _get_base;
+create temp table _get_base as
+select * from get_base_table('Get');
+
+drop table if exists _aggregate_base;
+create temp table _aggregate_base as
+select * from get_base_table('Aggregate');
+
+
+drop table if exists _select_base;
+create temp table _select_base as
+select * from get_base_table('Select');
+
+drop table if exists _project_base;
+create temp table _project_base as
+select * from get_base_table('Project');
+
+
+
+
+insert into _candidate_expr
+select
+    g.gid,
+    'TableScan',
+    g.metadata,
+    null,
+    null,
+    null,
+    'impl_get'
+from _get_base g;
+
+
+-- Aggregate implementation: logical Aggregate becomes HashAggregate.
+insert into _candidate_expr
+select
+    a.gid,
+    'HashAggregate',
+    a.metadata,
+    ei.input_group,
+    null,
+    a.gid,
+    'impl_aggregate'
+from _aggregate_base a
+join expression_input ei on ei.expression_id = a.expr_id;
+
+
+-- Aggregate implementation: logical Aggregate becomes HashAggregate.
+insert into _candidate_expr
+select
+    a.gid,
+    'PhysicalFilter',
+    a.metadata,
+    ei.input_group,
+    null,
+    a.gid,
+    'impl_select'
+from _select_base a
+join expression_input ei on ei.expression_id = a.expr_id;
+
+
+
+-- Aggregate implementation: logical Aggregate becomes HashAggregate.
+insert into _candidate_expr
+select
+    a.gid,
+    'PhysicalProject',
+    a.metadata,
+    ei.input_group,
+    null,
+    a.gid,
+    'impl_project'
+from _project_base a
+join expression_input ei on ei.expression_id = a.expr_id;
+
 
 -- Join commutativity: (A join B) -> (B join A), stays in same group.
 insert into _candidate_expr
@@ -295,29 +391,70 @@ join _new_assoc_groups ng on ng.assoc_id = a.assoc_id;
 
 -- Join implementation: logical joins can also become physical joins.
 -- HJ keeps the same inputs but has no scalars; NLJ keeps the same inputs and scalars.
+--- TODO alterar para fazer as duas implementaçoes em um unico passo.
+with join_impl_source as (
+    select
+        c.target_gid,
+        c.metadata,
+        c.lchild,
+        c.rchild,
+        c.scalar_from_expr
+    from _candidate_expr c
+    where c.kind = 'Join'
+
+    union all
+
+    select
+        jb.gid as target_gid,
+        jb.metadata,
+        jb.lchild,
+        jb.rchild,
+        jb.expr_id as scalar_from_expr
+    from _join_base jb
+    where jb.kind = 'Join'
+)
 insert into _candidate_expr
 select
-    c.target_gid,
+    s.target_gid,
     'HJ',
-    c.metadata,
-    c.lchild,
-    c.rchild,
+    s.metadata,
+    s.lchild,
+    s.rchild,
     null,
     'join_impl_hj'
-from _candidate_expr c
-where c.kind = 'Join';
+from join_impl_source s;
 
+with join_impl_source as (
+    select
+        c.target_gid,
+        c.metadata,
+        c.lchild,
+        c.rchild,
+        c.scalar_from_expr
+    from _candidate_expr c
+    where c.kind = 'Join'
+
+    union all
+
+    select
+        jb.gid as target_gid,
+        jb.metadata,
+        jb.lchild,
+        jb.rchild,
+        jb.expr_id as scalar_from_expr
+    from _join_base jb
+    where jb.kind = 'Join'
+)
 insert into _candidate_expr
 select
-    c.target_gid,
+    s.target_gid,
     'NLJ',
-    c.metadata,
-    c.lchild,
-    c.rchild,
-    c.scalar_from_expr,
+    s.metadata,
+    s.lchild,
+    s.rchild,
+    s.scalar_from_expr,
     'join_impl_nlj'
-from _candidate_expr c
-where c.kind = 'Join';
+from join_impl_source s;
 -- TODO add Merge Join, check if the input is already sorted on the join keys, if not add a sort expression as new candidate
 
 
@@ -400,13 +537,12 @@ where ne.scalar_from_expr is not null
 on conflict do nothing;
 
 
--- Measure final time
 
+-- Measure final time
 update _explore_time set end_ts = clock_timestamp() where end_ts is null;
 
 select
-    start_ts, end_ts,
-    extract(epoch from end_ts - start_ts) as explore_seconds
+    extract(epoch from end_ts - start_ts) as total_time_secondss
 from _explore_time;
 
 -- Remove intermediate groups that ended up with no new expression.
